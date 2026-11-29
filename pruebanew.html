@@ -311,7 +311,7 @@ function extraerCodigo(cat) {
 }
 function extraerNombreCat(cat) {
   if (!cat) return '';
-  return cat.replace(/\s*\d{2,3}(-\d{2,3})*\s*$/, '').trim().replace(/\s*OTROS\s*$/i,'').trim();
+  return cat.replace(/\s*\d{2,3}(-\d{2,3})*(-OTROS)?\s*$/i, '').trim().replace(/\s*OTROS\s*$/i,'').trim();
 }
 function parseFecha(s) {
   if (!s) return null;
@@ -758,30 +758,40 @@ function dibujarGrafico() {
   t.forEach((m,i)=>{const x=pad.left+(cw/12)*i+(cw/12)*.2;ctx.fillStyle=col('--primary');ctx.fillRect(x,pad.top+ch-(m.e/maxV)*ch,bw,(m.e/maxV)*ch);ctx.fillStyle=col('--ok');ctx.fillRect(x+bw+2,pad.top+ch-(m.a/maxV)*ch,bw,(m.a/maxV)*ch);ctx.fillStyle=col('--text');ctx.font='9px Arial';ctx.textAlign='center';ctx.fillText(MESES[i].substring(0,3),x+bw,pad.top+ch+15);});
 }
 
+/* ── DETALLE DIARIO PARA EXPORTAR ── */
+function detalleDiario() {
+  const {mes,anio,audFlt}=getDatosDiario(), dias={}, nombres=new Set(), total={e:0,a:0};
+  datos.forEach(d=>{
+    const f=parseFecha(d.fechaE);
+    if((audFlt&&d.auditor!==audFlt)||!f||f.mes!==mes||f.anio!==anio) return;
+    nombres.add(d.auditor); total.e+=d.fuasE; total.a+=d.fuasA;
+    const dia=dias[f.dia]||(dias[f.dia]={dia:f.dia,e:0,a:0,filas:{}});
+    const k=d.auditor+'|'+d.cat;
+    const r=dia.filas[k]||(dia.filas[k]={auditor:d.auditor,cod:extraerCodigo(d.cat),nom:extraerNombreCat(d.cat),e:0,a:0});
+    dia.e+=d.fuasE; dia.a+=d.fuasA; r.e+=d.fuasE; r.a+=d.fuasA;
+  });
+  const lista=Object.values(dias).sort((x,y)=>x.dia-y.dia);
+  lista.forEach(d=>d.filas=Object.values(d.filas).sort((x,y)=>x.auditor.localeCompare(y.auditor)||x.cod.localeCompare(y.cod)));
+  return {mes,anio,audFlt,lista,total,titulo:`REPORTE DIARIO - ${MESES[mes].toUpperCase()}`,auditores:[...nombres].sort().join(', ')||'Sin registros'};
+}
+const pctNum=x=>x.e>0?parseFloat(((x.a/x.e)*100).toFixed(1)):0;
+const ENC_DIARIO=['Día','Auditor','ID Servicio','Categoría','Entregadas','Auditadas','Pendientes','% Avance'];
+const nombreDiario=(r,ext)=>`reporte_diario_${MESES[r.mes]}_${r.anio}${r.audFlt?'_'+r.audFlt.replace(/\s+/g,'_'):''}.${ext}`;
+
 /* ── EXPORTAR EXCEL DIARIO ── */
 function exportarExcelDiario() {
-  const {mes,anio,audFlt,diasEnMes,reporte}=getDatosDiario();
-  const filas=[
-    [`REPORTE DIARIO - ${MESES[mes].toUpperCase()} ${anio}${audFlt?' | '+audFlt:' | TODOS LOS AUDITORES'}`],[],
-    ['Día','ID Servicio','Categoría','Entregadas','Auditadas','Pendientes','% Avance']
-  ];
-  let te=0,ta=0;
-  for(let dia=1;dia<=diasEnMes;dia++){
-    const r=reporte[dia]||{e:0,a:0,reg:0,cats:{}};
-    if(r.e===0&&r.a===0) continue;
-    te+=r.e; ta+=r.a;
-    // Fila subtotal del día
-    filas.push([`${dia} ${MESES[mes]}`, '—', 'SUBTOTAL DÍA', r.e, r.a, r.e-r.a, r.e>0?parseFloat(((r.a/r.e)*100).toFixed(1)):0]);
-    // Filas por categoría
-    Object.values(r.cats).forEach(c=>{
-      filas.push(['', c.cod, c.nom, c.e, c.a, c.e-c.a, c.e>0?parseFloat(((c.a/c.e)*100).toFixed(1)):0]);
-    });
-  }
-  filas.push([`TOTAL ${MESES[mes].toUpperCase()} ${anio}`,'','',te,ta,te-ta,te>0?parseFloat(((ta/te)*100).toFixed(1)):0]);
+  const r=detalleDiario(), t=r.total;
+  const filas=[[r.titulo],[`Auditores: ${r.auditores}`],[],ENC_DIARIO];
+  r.lista.forEach(d=>{
+    d.filas.forEach(f=>filas.push([d.dia,f.auditor,f.cod,f.nom,f.e,f.a,f.e-f.a,pctNum(f)]));
+    filas.push([d.dia,'SUBTOTAL DÍA','','',d.e,d.a,d.e-d.a,pctNum(d)]);
+  });
+  filas.push(['TOTAL','','','',t.e,t.a,t.e-t.a,pctNum(t)]);
   const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet(filas);
-  ws['!cols']=[{wch:16},{wch:12},{wch:36},{wch:13},{wch:12},{wch:12},{wch:12}];
+  ws['!cols']=[{wch:7},{wch:28},{wch:32},{wch:52},{wch:12},{wch:12},{wch:12},{wch:10}];
+  ws['!merges']=[0,1].map(i=>({s:{r:i,c:0},e:{r:i,c:7}}));
   XLSX.utils.book_append_sheet(wb,ws,'Reporte Diario');
-  XLSX.writeFile(wb,`reporte_diario_${MESES[mes]}_${anio}${audFlt?'_'+audFlt.replace(/\s+/g,'_'):''}.xlsx`);
+  XLSX.writeFile(wb,nombreDiario(r,'xlsx'));
 }
 
 /* ── EXPORTAR EXCEL MENSUAL ── */
@@ -852,37 +862,28 @@ function exportarExcelMensual() {
 
 /* ── EXPORTAR PDF DIARIO ── */
 function exportarPDFDiario() {
-  const {mes,anio,audFlt,diasEnMes,reporte}=getDatosDiario();
+  const r=detalleDiario(), t=r.total;
   const {jsPDF}=window.jspdf;
   const doc=new jsPDF('l','mm','a4');
   doc.setFontSize(14);doc.setTextColor(24,95,165);
-  doc.text(`REPORTE DIARIO - ${MESES[mes].toUpperCase()} ${anio}`,14,16);
+  doc.text(r.titulo,14,16);
   doc.setFontSize(9);doc.setTextColor(80,80,80);
-  doc.text(`Auditor: ${audFlt||'Todos los auditores'}  |  Generado: ${new Date().toLocaleDateString('es-PE')}`,14,23);
-  const body=[];let te=0,ta=0;
-  for(let dia=1;dia<=diasEnMes;dia++){
-    const r=reporte[dia]||{e:0,a:0,reg:0,cats:{}};
-    if(r.e===0&&r.a===0) continue;
-    te+=r.e; ta+=r.a;
-    body.push([{content:`${dia} ${MESES[mes]}`,styles:{fontStyle:'bold',fillColor:[238,244,251]}},
-               {content:'SUBTOTAL',styles:{fillColor:[238,244,251],fontStyle:'italic',fontSize:7}},
-               {content:'',styles:{fillColor:[238,244,251]}},
-               {content:r.e,styles:{fillColor:[238,244,251],fontStyle:'bold'}},
-               {content:r.a,styles:{fillColor:[238,244,251],fontStyle:'bold'}},
-               {content:r.e-r.a,styles:{fillColor:[238,244,251],fontStyle:'bold'}},
-               {content:r.e>0?((r.a/r.e)*100).toFixed(1)+'%':'-',styles:{fillColor:[238,244,251],fontStyle:'bold'}}]);
-    Object.values(r.cats).forEach(c=>{
-      body.push(['', c.cod, c.nom, c.e, c.a, c.e-c.a, c.e>0?((c.a/c.e)*100).toFixed(1)+'%':'-']);
-    });
-  }
-  body.push([{content:'TOTAL',styles:{fontStyle:'bold'}},'','',te,ta,te-ta,te>0?((ta/te)*100).toFixed(1)+'%':'0%']);
+  const nombres=doc.splitTextToSize(`Auditores: ${r.auditores}`,268);
+  doc.text(nombres,14,23);
+  const sub={fillColor:[238,244,251],fontStyle:'bold'}, celda=(content,styles=sub)=>({content,styles});
+  const pct=x=>x.e>0?pctNum(x).toFixed(1)+'%':'-', body=[];
+  r.lista.forEach(d=>{
+    d.filas.forEach(f=>body.push([d.dia,f.auditor,f.cod,f.nom,f.e,f.a,f.e-f.a,pct(f)]));
+    body.push([celda(d.dia),{content:'SUBTOTAL DÍA',colSpan:3,styles:sub},...[d.e,d.a,d.e-d.a,pct(d)].map(v=>celda(v))]);
+  });
+  body.push([{content:'TOTAL',colSpan:4,styles:sub},...[t.e,t.a,t.e-t.a,pct(t)].map(v=>celda(v))]);
   doc.autoTable({
-    head:[['Día','ID Serv.','Categoría','Entregadas','Auditadas','Pendientes','%']],body,startY:28,
+    head:[ENC_DIARIO],body,startY:23+nombres.length*4+2,
     headStyles:{fillColor:[24,95,165],fontSize:8,halign:'center'},
     bodyStyles:{fontSize:8},
-    columnStyles:{0:{halign:'left',cellWidth:22},1:{halign:'center',cellWidth:18},2:{halign:'left',cellWidth:60},3:{halign:'right'},4:{halign:'right'},5:{halign:'right'},6:{halign:'right'}},
+    columnStyles:{0:{halign:'center',cellWidth:12},1:{cellWidth:50},2:{cellWidth:38},3:{cellWidth:'auto'},4:{halign:'right',cellWidth:22},5:{halign:'right',cellWidth:21},6:{halign:'right',cellWidth:22},7:{halign:'right',cellWidth:19}},
   });
-  doc.save(`reporte_diario_${MESES[mes]}_${anio}${audFlt?'_'+audFlt.replace(/\s+/g,'_'):''}.pdf`);
+  doc.save(nombreDiario(r,'pdf'));
 }
 
 /* ── EXPORTAR PDF MENSUAL ── */
